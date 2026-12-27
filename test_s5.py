@@ -78,7 +78,8 @@ class Pair(unittest.TestCase):
         orig = self.c.feed.prices
         def tape(at,n):
             rows = orig(at,n)
-            rows[-30] = (at-29,10001)
+            if len(rows) >= 30:
+                rows[-30] = (at-29,10001)
             return rows
         self.c.feed.prices = tape
         e = self.c.step(795)["v1"]

@@ -150,32 +150,51 @@ def tick(db, feed, path, market, started, run, clock=time.time):
             end(events[n], "UNKNOWN_GAPS" if events[n].get("misses") else "NO_SIGNAL")
         save(db, key, events)
         return
+    stage = "QUOTE"
     try:
         q = feed.quote(path, market)
+        asks = {side:q[key] for side,key in (("UP","yes_ask"),("DOWN","no_ask"))}
+        if any(not 0 < ask <= 1 for ask in asks.values()):
+            raise ValueError("ask")
         at = clock()
+        stage = "BRTI"
         ts, price = feed.prices(at, 4)[-1]
+        stage = "BRTI_AGE"
         if not 0 <= at-ts <= 1.5:
             raise ValueError("stale price")
+        stage = "SCORE"
         candidates = {n: evaluate(n, price, market["target"], market["close"]-at)
                       for n in waiting}
-        ready = [n for n, c in candidates.items() if c and c["eligible"]]
-        if not ready:
-            return
-        reading = snapshot(feed, market, at)
-        for name in ready:
-            c = candidates[name]
-            ask = q["yes_ask" if c["side"] == "UP" else "no_ask"]
-            events[name].update(start=at, first=c, initial_calm=reading["status"], initial_v4=reading, initial_ask=ask)
-            if c["seconds"] <= 15 or not .5 <= ask < 1:
-                end(events[name], "INITIAL_GUARD")
     except Exception as exc:
+        issue = stage+"_"+type(exc).__name__
+        print("feed miss",key,now,issue,flush=True)
         for name in waiting:
             event = events[name]
             event["misses"] = event.get("misses", 0)+1
-            event["issue"] = type(exc).__name__
-            if event["misses"] >= 4:
+            event["consecutive"] = event.get("consecutive", 0)+1
+            event.update(issue=issue, last_miss=now)
+            history = event.setdefault("issue_counts", {})
+            history[issue] = history.get(issue,0)+1
+            if event["consecutive"] >= 4:
                 end(event, "UNKNOWN_FEED")
-    save(db, key, events)
+        save(db, key, events)
+        return
+    changed = False
+    for name in waiting:
+        if events[name].get("consecutive"):
+            events[name].update(consecutive=0, recovered_at=at)
+            changed = True
+    ready = [n for n, c in candidates.items() if c and c["eligible"]]
+    if ready:
+        reading = snapshot(feed, market, at)
+        for name in ready:
+            c = candidates[name]
+            ask = asks[c["side"]]
+            events[name].update(start=at, first=c, initial_calm=reading["status"], initial_v4=reading, initial_ask=ask)
+            if c["seconds"] <= 15 or not .5 <= ask < 1:
+                end(events[name], "INITIAL_GUARD")
+    if ready or changed:
+        save(db, key, events)
 
 
 def paired_s5(e):
@@ -299,11 +318,21 @@ def report(db, detail=False):
         # Independent of missing comparisons in other score profiles.
         counts = Counter()
         total = 0
+        gaps = Counter()
+        gap_total = 0
         for _, events, outcome in rows:
             e = events.get("v1", {})
             decision = e.get("plans", {}).get("route_calm_both", "OPEN_OR_UNAVAILABLE")
             if e.get("misses"):
                 counts["GAPS"] += 1
+                if decision != "PAPER_BUY":
+                    gaps[decision] += 1
+                elif outcome in ("yes","no"):
+                    value = pnl(e,outcome)
+                    gaps["LOSS" if value < 0 else "WIN"] += 1
+                    gap_total += value
+                else:
+                    gaps["PENDING"] += 1
             elif decision != "PAPER_BUY":
                 counts[decision] += 1
             elif outcome in ("yes","no"):
@@ -313,6 +342,8 @@ def report(db, detail=False):
             else:
                 counts["PENDING"] += 1
         print("Five checks | v1 route_calm_both", dict(counts), "gross_USD", round(total,2))
+        if gaps:
+            print("GAPS separate v1 route_calm_both",dict(gaps),"gross_USD",round(gap_total,2))
         available = {plan for _, events, _ in rows for e in events.values()
                      for plan in e.get("plans", {})}
         if any("book_study" in e for _, events, _ in rows for e in events.values()):

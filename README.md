@@ -250,7 +250,7 @@ Check locally without sending via `python3 -B alerts.py check`.
 
 Alerts cover v1 route_calm_both only. Expect a one-time startup notice,
 new paper buys, settled gross results and no-trade reasons after close.
-Gapped samples are excluded as in the reference report. Previously closed
+Alerts show the recorded decision and flag any earlier feed misses. Previously closed
 markets and expired entry notices are skipped. The collector database is
 opened read-only. The separate telegram.sqlite3 records attempts by market
 and stage. HTTP 429 retries after backoff. Ambiguous failures and crashes
@@ -290,3 +290,15 @@ Writing stops at a 500 MiB sample budget or 1.5 GiB free-space reserve.
   each test window independently. Database timestamps do not prove when data
   became readable. Never expose future events or results to decision logic.
   This captures inputs for later replay, not a simulation of exchange fills.
+
+## Feed interruptions before a signal
+
+Four consecutive failed pre-signal polls stop a waiting profile for that market.
+A valid quote, fresh BRTI observation and successful score calculation reset the
+streak even without a candidate. Each failure logs its stage and poll timestamp.
+Total misses remain recorded. A later candidate needs a new full review with
+the original freshness, timing and S5 limits. Failed reviews never restart.
+The reference report lists gapped decisions separately because an earlier
+eligible instant may have gone unobserved. Strict paired comparisons still
+exclude them. Older rows have no stage information. The code fingerprint
+separates forward runs. Restarting skips the currently open paper market.

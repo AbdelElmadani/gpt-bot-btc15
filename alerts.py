@@ -37,8 +37,6 @@ def notice(event, ticker, close, result, now):
     action = event.get("plans", {}).get("route_calm_both")
     if not action:
         return
-    if event.get("misses"):
-        action = "GAPS"
     if action == "PAPER_BUY":
         if now < close:
             kind, label = "buy", "🟢 PAPER BUY"
@@ -54,6 +52,10 @@ def notice(event, ticker, close, result, now):
     else:
         return
     lines = [label,ticker]
+    if event.get("misses"):
+        lines.append(f'Feed misses {event["misses"]} | Last {event.get("issue","unknown")}')
+        if action == "PAPER_BUY":
+            lines.append("GAPS | Separate from clean sample")
     c = event.get("final") or event.get("first")
     if c:
         lines.extend([f'{c["side"]} | {c["route"]} | {c["seconds"]:.1f}s left',
