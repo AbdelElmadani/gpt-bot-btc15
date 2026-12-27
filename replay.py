@@ -12,14 +12,15 @@ from pathlib import Path
 from score import evaluate, PROFILES
 
 
-def read(path):
+def read(path, scan_prices=True):
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as z, z.open("trades.csv") as f:
             yield from csv.DictReader(io.TextIOWrapper(f))
     elif path.suffix == ".json":
         data = json.loads(path.read_text())["data"]
         if "lossTrade" in data:
-            scan(data)
+            if scan_prices:
+                scan(data)
             yield data["lossTrade"]
         yield from data["paperTrades"]
     elif path.suffix == ".csv":

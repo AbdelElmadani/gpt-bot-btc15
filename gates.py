@@ -1,20 +1,15 @@
 """Shared checks for the paper study."""
 from math import isfinite
 
+from zone import VARIANTS, window
+
 STAKE = 100
-PLANS = ("score_only", "orange", "orange_calm")
+PLANS = ("score_only", "orange", "orange_calm", *VARIANTS[1:])
 
 
 def orange(rows, target, opened, at):
-    start = max(opened+90, at-420)
-    points = [(t, p) for t, p in rows if start <= t <= at]
-    if not points or points[0][0]-start > 1.5 or at-points[-1][0] > 1.5:
-        return None
-    if any(not 0 < b[0]-a[0] <= 2.01 for a, b in zip(points, points[1:])):
-        return None
-    if any(not isfinite(p) or p <= 0 for _, p in points):
-        return None
-    return min(abs(round(p*100)-round(target*100)) for _, p in points)/100
+    stats = window(rows, target, opened, at)
+    return stats["nearest"] if stats else None
 
 
 def s5(signals, start, at, side):
@@ -49,5 +44,9 @@ def decisions(event):
     calm = event["calm"]
     block = "UNKNOWN_CALM" if "UNKNOWN" in calm else "CALM" if calm != ["GREEN"]*2 else None
     last = event["s5"] if event["s5"] != "PASS" else "PAPER_BUY"
-    return {"score_only": last, "orange": zone or last,
-            "orange_calm": zone or block or last}
+    result = {"score_only": last, "orange": zone or last,
+              "orange_calm": zone or block or last}
+    for name in VARIANTS[1:]:
+        hit = event.get("zone", {}).get("flags", {}).get(name)
+        result[name] = "UNKNOWN_ORANGE" if hit is None else "ORANGE" if hit else last
+    return result

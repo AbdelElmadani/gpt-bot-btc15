@@ -11,6 +11,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from zone import VARIANTS, inspect_zone
 from score import PROFILES, evaluate
 from gates import PLANS, STAKE, decisions, orange, s5
 
@@ -27,7 +28,7 @@ def adapter(path):
 
 
 def version(reader):
-    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py")]
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py")]
     return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
 
 
@@ -62,7 +63,8 @@ def review(feed, path, market, due, events, clock):
     at = clock()
     left = market["close"]-at
     rows = feed.prices(at, 422)
-    nearest = orange(rows, market["target"], market["opened"], at)
+    zone = inspect_zone(rows, market["target"], market["opened"], at, left)
+    nearest = zone["full"]["nearest"] if zone["full"] else None
     calm = feed.calm(market, at)
     signals = feed.signals(min(events[n]["start"] for n in due), at)
     for name in due:
@@ -71,7 +73,7 @@ def review(feed, path, market, due, events, clock):
         side = event["first"]["side"]
         final = evaluate(name, rows[-1][1], market["target"], left)
         ask, depth = feed.best(book, side)
-        event.update(at=at, final=final, nearest=nearest, ask=ask, depth=depth,
+        event.update(at=at, final=final, zone=zone, nearest=nearest, ask=ask, depth=depth,
                      price_age=at-rows[-1][0], calm=[event["initial_calm"], calm])
         if not final:
             end(event, "LATE")
@@ -211,12 +213,42 @@ def pnl(event, result):
     return round(STAKE/event["ask"]-STAKE, 2) if won else -STAKE
 
 
+def zone_report(rows):
+    print("Orange comparison by score on common settled markets")
+    print("profile paired variant wins losses gross_USD delta_orange extra_W extra_L")
+    for profile in PROFILES:
+        pairs = []
+        for _, events, result in rows:
+            e = events.get(profile, {})
+            if e.get("misses"):
+                continue
+            reasons = [e.get("plans", {}).get(k, "OPEN") for k in VARIANTS]
+            if any(r.startswith("UNKNOWN") or r in ("OPEN", "STARTUP", "INTERRUPTED", "LATE")
+                   for r in reasons):
+                continue
+            if "PAPER_BUY" in reasons and result not in ("yes", "no"):
+                continue
+            pairs.append([pnl(e, result) if r == "PAPER_BUY" else 0 for r in reasons])
+        for i, name in enumerate(VARIANTS):
+            vals = [p[i] for p in pairs]
+            print(profile, len(vals), name, sum(v>0 for v in vals), sum(v<0 for v in vals),
+                  round(sum(vals), 2), round(sum(p[i]-p[0] for p in pairs), 2),
+                  sum(p[i]>0 and not p[0] for p in pairs),
+                  sum(p[i]<0 and not p[0] for p in pairs))
+
+
 def report(db, detail=False):
     for (run,) in db.execute("SELECT DISTINCT version FROM markets"):
         rows = [(k, json.loads(p), r) for k, p, r in db.execute(
             "SELECT ticker,events,result FROM markets WHERE version=? ORDER BY closes", (run,))]
         print("PAPER", run, "markets", len(rows))
+        available = {plan for _, events, _ in rows for e in events.values()
+                     for plan in e.get("plans", {})}
+        if set(VARIANTS) <= available:
+            zone_report(rows)
         for plan in PLANS:
+            if plan not in available:
+                continue
             paired = []
             excluded = Counter()
             for key, events, result in rows:

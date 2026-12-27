@@ -84,3 +84,43 @@ results. Added and removed counts describe changes in participation only.
 Dollar deltas also include changed prices and sides. Compare plans on matching
 tickers using detail if exclusions differ. Keep new evaluation days separate
 from calibration data and inspect losses, foregone wins and coverage together.
+
+## Study 02 · Orange Zone
+
+Keep the original `orange` plan and its Calm companion intact. Three extra
+paper plans are compared with orange at the same final timestamp, book and S5
+check for each score profile. None of the three adds a Calm requirement.
+All windows are clipped to start at least 90 seconds after opening.
+
+| Plan | Seconds before decision | Block condition |
+| --- | --- | --- |
+| orange | 420 | Any observed distance at or below $22 |
+| edge_pair | 420 | Deep hit or confirmed edge |
+| route_window | 420 for NORMAL, 360 otherwise | Any hit at or below $22 |
+| route_pair | 420 for NORMAL, 360 otherwise | Deep hit or confirmed edge |
+
+A single observation within $20 blocks. At distances above $20 through $22,
+block on two consecutive readings 0.5–1.5 seconds apart. Also retain a block
+if the window starts or ends inside the band, the tape crossed the target
+and touched the band, or timing beside a hit was ambiguous. A gap over 2.01s
+or boundary age over 1.5s invalidates that window. Missing reference data
+disqualifies all comparisons. Route uses the final remaining time, with 145s
+included in NORMAL. These variants can admit additional losses. A missing
+tick or a small timestamp change can change the classification.
+
+    python3 -B zone_replay.py /path/to/daily.json /path/to/loss.json
+    nice -n 15 python3 -B zone_replay.py ~/btc15-smart-bot/data/btc15_bot.sqlite3
+    python3 -B study.py report
+
+Replay requires frozen pre-entry raw samples. It excludes entries outside
+(10, 450] seconds, checks coverage for all tested windows, deduplicates markets,
+and splits profiles. It also includes the recorded entry price as a current
+observation. The sensitivity grid crosses 6/7/8 minutes with five band widths.
+The output is conditional on the original paper trades. Avoid inferring
+future safety from a zero loss count. Several hypotheses were tried on the
+same markets. Evaluate on later unseen data before selecting a replacement.
+
+The forward report compares the four zones on common markets within each
+score profile. Extra wins/losses measure only new paper buys vs orange.
+Delta is gross USD. Old study versions remain separate. Run the installer
+again after updating code to start a new version. No migration is required.
