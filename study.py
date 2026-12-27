@@ -14,7 +14,7 @@ from depth import measure, depth_report, needs_result
 from calm import EXTRA, compare, snapshot
 from zone import VARIANTS, inspect_zone
 from score import PROFILES, evaluate
-from gates import PLANS, STAKE, decisions, orange, s5
+from gates import PLANS, STAKE, decisions, orange, s5, inspect_s5
 
 ROOT = Path.home()/".gpt-btc15-paper"
 DB = ROOT/"runs.sqlite3"
@@ -95,7 +95,12 @@ def review(feed, path, market, due, events, clock):
         elif stats["reason"] == "ASK_GUARD":
             end(event, "ASK_GUARD")
         else:
-            event["s5"] = s5([s for s in signals if start <= s[0] <= at], start, at, side)
+            event["s5_detail"] = inspect_s5(
+                [s for s in signals if start <= s[0] <= at], start, at, side)
+            event["s5"] = event["s5_detail"]["status"]
+            # Keep the wait, exact book, zone, recheck and both Calm readings fixed.
+            if stats["reason"] == "FULL" and event["s5"] != "UNKNOWN_S5":
+                event["without_warning"] = decisions(dict(event, s5="PASS"))["route_calm_both"]
             # Evaluate all non-depth checks on the same snapshot even for thin books.
             gate = decisions(event)["route_calm_both"]
             event["depth_control"] = "PASS" if gate == "PAPER_BUY" else gate
@@ -171,6 +176,37 @@ def tick(db, feed, path, market, started, run, clock=time.time):
     save(db, key, events)
 
 
+def paired_s5(e):
+    return (not e.get("stop") and not e.get("misses")
+            and e.get("without_warning") == "PAPER_BUY"
+            and e.get("s5") in ("PASS", "WARNING"))
+
+
+def s5_report(rows):
+    print("S5 | same 5s wait, top depth, route_pair and both Calm checks | gross USD")
+    for name in PROFILES:
+        counts = Counter()
+        kept = []
+        blocked = []
+        for _, events, outcome in rows:
+            e = events.get(name, {})
+            if not paired_s5(e):
+                counts[e.get("stop") or ("GAPS" if e.get("misses") else
+                       e.get("without_warning", e.get("s5", "NO_REVIEW")))] += 1
+            elif outcome not in ("yes", "no"):
+                counts["pending"] += 1
+            elif e["s5"] == "WARNING":
+                blocked.append(pnl(e,outcome))
+            else:
+                kept.append(pnl(e,outcome))
+        print(name, "excluded", dict(counts), "pass", len(kept),
+              "pass_losses", sum(x < 0 for x in kept),
+              "saved_L", sum(x < 0 for x in blocked),
+              "missed_W", sum(x > 0 for x in blocked),
+              "with", round(sum(kept),2), "without", round(sum(kept+blocked),2),
+              "warning_delta", round(-sum(blocked),2))
+
+
 def settle(db, feed, now):
     row = db.execute("""SELECT ticker,events FROM markets
         WHERE result IS NULL AND closes<=? AND retry<=? ORDER BY retry,closes LIMIT 1""",
@@ -183,7 +219,7 @@ def settle(db, feed, now):
     save(db, key, events)
     with db:
         db.execute("UPDATE markets SET retry=? WHERE ticker=?", (now+90, key))
-    pending = any("PAPER_BUY" in e["plans"].values() or needs_result(e)
+    pending = any("PAPER_BUY" in e["plans"].values() or needs_result(e) or paired_s5(e)
                   for e in events.values())
     outcome = feed.result(key) if pending else "unused"
     if outcome in ("yes", "no", "unused"):
@@ -262,6 +298,8 @@ def report(db, detail=False):
                      for plan in e.get("plans", {})}
         if any("book_study" in e for _, events, _ in rows for e in events.values()):
             depth_report(rows, PROFILES)
+        if any("s5_detail" in e for _, events, _ in rows for e in events.values()):
+            s5_report(rows)
         if set(EXTRA) <= available:
             compare(rows, PROFILES, pnl)
         if set(VARIANTS) <= available:

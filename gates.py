@@ -13,27 +13,43 @@ def orange(rows, target, opened, at):
     return stats["nearest"] if stats else None
 
 
-def s5(signals, start, at, side):
-    if not 5 <= at-start <= 6.25 or len(signals) < 8*(at-start):
-        return "UNKNOWN_S5"
+def inspect_s5(signals, start, at, side):
+    info = dict(status="UNKNOWN_S5", count=len(signals), duration=at-start)
+    if side not in ("UP","DOWN") or not 5 <= at-start <= 6.25:
+        return dict(info, reason="timing_or_side")
+    if len(signals) < 8*(at-start):
+        return dict(info, reason="density")
     direction = -1 if side == "UP" else 1
     against = "DOWN_WARNING" if side == "UP" else "UP_WARNING"
     prev = None
-    adverse = False
-    for t, label, move, lead, age, ref_age in signals:
-        if (not all(isinstance(v, (int, float)) and isfinite(v)
+    gap = 0
+    hits = 0
+    for row in signals:
+        if not isinstance(row, (list,tuple)) or len(row) != 6:
+            return dict(info, reason="shape")
+        t, label, move, lead, age, ref_age = row
+        if (not all(type(v) in (int, float) and isfinite(v)
                     for v in (t, move, lead, age, ref_age))
                 or not start <= t <= at or not -100 <= age <= 750
                 or not -100 <= ref_age <= 1000
-                or label not in ("NEUTRAL", "UP_WARNING", "DOWN_WARNING")
-                or (t-start > .35 if prev is None else not 0 < t-prev <= .35)):
-            return "UNKNOWN_S5"
+                or label not in ("NEUTRAL", "UP_WARNING", "DOWN_WARNING")):
+            return dict(info, reason="invalid_or_stale")
+        if prev is not None and t <= prev:
+            return dict(info, reason="order")
+        gap = max(gap, t-(start if prev is None else prev))
         prev = t
         if label == against and direction*move >= 5 and direction*lead >= 10:
-            adverse = True
-    if at-prev > .35:
-        return "UNKNOWN_S5"
-    return "WARNING" if adverse else "PASS"
+            hits += 1
+            if hits == 1:
+                info.update(first_s=t-start, move=move, lead=lead)
+    info.update(max_gap=max(gap, at-prev), hits=hits)
+    if info["max_gap"] > .35:
+        return dict(info, reason="gap")
+    return dict(info, status="WARNING" if hits else "PASS")
+
+
+def s5(signals, start, at, side):
+    return inspect_s5(signals, start, at, side)["status"]
 
 
 def decisions(event):

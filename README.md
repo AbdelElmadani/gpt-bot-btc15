@@ -198,3 +198,31 @@ The read-only Clean audit groups stored SKIP_NO_DEPTH ladders by experiment
 and version. It measures capacity and initial direction only. Other checks
 may have blocked entry. Daily JSON reports deduplicate by ticker and exclude
 conflicts. Their original-ask returns cannot price the later review.
+
+## Study 05 · PREVENT S5
+
+Start the five-second clock at the first qualifying signal. Keep all published
+samples from that instant through the review snapshot, including the book
+request. The final decision checks the entire interval. An UP candidate is
+blocked by any DOWN_WARNING with move <= -5 and lead <= -10. Reverse both
+signs and label for DOWN. Later neutral samples never erase an alert.
+Require 5 to 6.25 seconds, at least 8 samples per elapsed second, increasing
+timestamps, gaps up to 350 ms including both edges and valid source ages.
+Missing or invalid coverage excludes both arms. Each review records quality,
+count, duration, and, when available, maximum gap, adverse sample count and
+first hit offset, move and lead.
+
+    python3 -B s5_history.py /path/to/btc15-daily-*.json
+    python3 -B study.py report
+
+Historical SKIP_WARNING and SKIP_RECHECK count distinct primary reasons.
+Their initial asks are hypothetical and an early veto can hide later failures.
+Compare actual paper asks against initial asks separately on settled buys.
+Legacy policies differ. The totals cannot isolate the causal effect of S5.
+
+The forward warning_delta compares keeping vs ignoring just the adverse
+warning at the same post-wait ask. Both arms require the same score, side,
+route_pair, two green Calm checks, full top capacity, timing and data quality.
+Only settled pairs contribute. Positive delta means the veto helped.
+Saved losses and missed wins refer to simulated settlement without fees.
+The warning-free arm is diagnostic only. It never changes plan decisions.
