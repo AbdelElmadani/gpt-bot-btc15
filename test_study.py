@@ -27,10 +27,8 @@ class Feed:
         return [(start+i/10, "NEUTRAL", 0, 0, 5, 5) for i in range(51)]
 
     def get(self, k, book):
-        return {}
-
-    def best(self, book, side):
-        return .97, self.depth
+        return {"orderbook_fp": {"no_dollars":[["0.03",self.depth]],
+                                 "yes_dollars":[["0.04",self.depth]]}}
 
     def result(self, k):
         return "no"

@@ -4,13 +4,13 @@ import fcntl
 import hashlib
 import importlib.util
 import json
-import math
 import os
 import sqlite3
 import time
 from collections import Counter
 from pathlib import Path
 
+from depth import measure, depth_report, needs_result
 from calm import EXTRA, compare, snapshot
 from zone import VARIANTS, inspect_zone
 from score import PROFILES, evaluate
@@ -29,7 +29,7 @@ def adapter(path):
 
 
 def version(reader):
-    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py")]
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py", "depth.py")]
     return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
 
 
@@ -58,6 +58,7 @@ def interrupt(events):
 
 
 def review(feed, path, market, due, events, clock):
+    requested = clock()
     book = feed.get(market["ticker"], book=True)
     received = clock()
     quote = feed.quote(path, market)
@@ -73,7 +74,14 @@ def review(feed, path, market, due, events, clock):
         start = event["start"]
         side = event["first"]["side"]
         final = evaluate(name, rows[-1][1], market["target"], left)
-        ask, depth = feed.best(book, side)
+        try:
+            stats = measure(book, side)
+        except ValueError:
+            end(event, "UNKNOWN_BOOK")
+            continue
+        ask, depth = stats["ask"], stats["size"]
+        event.update(book_study=stats, book_request=requested, book_received=received,
+                     book_latency=received-requested)
         event.update(at=at, final=final, zone=zone, nearest=nearest, ask=ask, depth=depth,
                      price_age=at-rows[-1][0], calm=[event["initial_calm"], reading["status"]], final_v4=reading)
         if not final:
@@ -82,11 +90,16 @@ def review(feed, path, market, due, events, clock):
             end(event, "UNKNOWN_DATA")
         elif not final["eligible"] or final["side"] != side:
             end(event, "RECHECK")
-        elif not (ask and .5 <= ask < 1 and math.isfinite(depth) and ask*depth >= STAKE):
-            end(event, "DEPTH")
+        elif stats["reason"] == "EMPTY":
+            end(event, "EMPTY_BOOK")
+        elif stats["reason"] == "ASK_GUARD":
+            end(event, "ASK_GUARD")
         else:
             event["s5"] = s5([s for s in signals if start <= s[0] <= at], start, at, side)
-            end(event)
+            # Evaluate all non-depth checks on the same snapshot even for thin books.
+            gate = decisions(event)["route_calm_both"]
+            event["depth_control"] = "PASS" if gate == "PAPER_BUY" else gate
+            end(event, "DEPTH" if stats["reason"] == "THIN" else None)
     done = clock()
     for name in due:
         event = events[name]
@@ -170,7 +183,9 @@ def settle(db, feed, now):
     save(db, key, events)
     with db:
         db.execute("UPDATE markets SET retry=? WHERE ticker=?", (now+90, key))
-    outcome = feed.result(key) if "PAPER_BUY" in payload else "unused"
+    pending = any("PAPER_BUY" in e["plans"].values() or needs_result(e)
+                  for e in events.values())
+    outcome = feed.result(key) if pending else "unused"
     if outcome in ("yes", "no", "unused"):
         with db:
             db.execute("UPDATE markets SET result=? WHERE ticker=?", (outcome, key))
@@ -245,6 +260,8 @@ def report(db, detail=False):
         print("PAPER", run, "markets", len(rows))
         available = {plan for _, events, _ in rows for e in events.values()
                      for plan in e.get("plans", {})}
+        if any("book_study" in e for _, events, _ in rows for e in events.values()):
+            depth_report(rows, PROFILES)
         if set(EXTRA) <= available:
             compare(rows, PROFILES, pnl)
         if set(VARIANTS) <= available:
@@ -313,6 +330,6 @@ if __name__ == "__main__":
                 raise SystemExit("S5 incomplete")
             book = feed.get(m["ticker"], book=True)
             print("PAPER", run, m["ticker"], snapshot(feed, m, at),
-                  [feed.best(book, side) for side in ("UP", "DOWN")])
+                  [measure(book, side)["reason"] for side in ("UP", "DOWN")])
         else:
             run_bot(feed, path, run)

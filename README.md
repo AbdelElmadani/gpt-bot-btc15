@@ -164,3 +164,37 @@ historical timestamps do not establish availability at decision time.
 Incomplete reference windows are excluded. Keep results separate by original
 experiment and version. This audit cannot recover missing offers or trades
 rejected before a control review. Only forward runs test new score clocks.
+
+## Study 04 · Order book depth
+
+All existing plans still require the full 100 USD at the best ask. The new
+comparison runs separately on a single public snapshot per review group.
+UP uses 1 minus the NO bid, DOWN uses 1 minus the YES bid. Quantities are
+contracts. The reader requests up to 20 levels per side. The study records
+the relevant sorted ladder, request and receipt times, latency and capacity.
+Receipt time cannot establish exchange freshness.
+
+After route_pair, two GREEN observations, the score recheck and S5 pass,
+compare top with plus_1, plus_2 and plus_5. Their maximum increases over
+the best ask are 0.001, 0.002 and 0.005 USD per contract respectively.
+Each cap applies to the worst price paid. These are independent cumulative
+scenarios. Never sum their outcomes. A partial budget counts as no trade.
+The model uses continuous quantities, ignores fees and assumes displayed
+size stays available. It does not establish executable fills.
+
+    python3 -B study.py report
+
+For each version and score profile, inspect extra wins and losses, gross
+delta versus top and mean extra price per added trade. Pending outcomes
+are excluded until settlement. No result is requested solely for a failed
+gate. EMPTY_BOOK, UNKNOWN_BOOK, ASK_GUARD and DEPTH separate empty ladders,
+invalid data, a low ask and insufficient top size. A thin control stays
+DEPTH even when the separate comparison finds sufficient capacity.
+
+    python3 -B depth_replay.py ~/btc15-clean-state/study.sqlite3
+    python3 -B depth_replay.py /path/to/btc15-daily-*.json
+
+The read-only Clean audit groups stored SKIP_NO_DEPTH ladders by experiment
+and version. It measures capacity and initial direction only. Other checks
+may have blocked entry. Daily JSON reports deduplicate by ticker and exclude
+conflicts. Their original-ask returns cannot price the later review.
