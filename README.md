@@ -257,3 +257,36 @@ and stage. HTTP 429 retries after backoff. Ambiguous failures and crashes
 during delivery may lose an alert because automatic repeats are suppressed.
 Inspect with `journalctl --user -u gpt-btc15-alerts.service -n 20`.
 Stop alerts alone with `systemctl --user disable --now gpt-btc15-alerts.service`.
+
+## Fixed one-day research sample
+
+Run `bash record-day.sh` once on the paper host during an active market.
+This checks source schemas and freshness, then starts a transient user job.
+The paper worker and Telegram service are untouched. The next UTC quarter
+hour starts 96 consecutive 900-second slots. Finalization runs 30 seconds
+after the last close. There is no recurring timer. No upload or deletion.
+
+    journalctl --user -u gpt-btc15-sample.service -n 12 --no-pager
+    python3 -B recorder.py status
+
+The private directory ~/.gpt-btc15-paper/sample-v1 holds sample.json with
+column names, one gzip JSON per open epoch and a SHA-256 manifest.
+All times are Unix seconds, except explicit millisecond ages. Rows cover
+[open, close). The status command verifies sealed hashes. A sealed sample
+is never replaced. Rerunning after interruption keeps the original boundaries
+and skips finished files. In-memory quotes during downtime cannot be recovered.
+Writing stops at a 500 MiB sample budget or 1.5 GiB free-space reserve.
+
+* prices contains the local raw_prices observations. signals stores published
+  S5 features, source prices and ages. calm records V4 labels for the ticker.
+* quotes samples the shared ask cache every 250 ms, retaining distinct receipt
+  times and observation times. Intermediate changes can be missed.
+* events holds original per-profile decisions, versioned separately. Book
+  ladders exist only on recorded review snapshots for the side checked.
+  A new decision time without matching depth has unknown execution.
+* result is the recorded paper settlement or one public finalized market
+  lookup when needed. Missing outcomes remain pending. No private API calls.
+* issues and coverage flag gaps. A sealed file need not be usable. Validate
+  each test window independently. Database timestamps do not prove when data
+  became readable. Never expose future events or results to decision logic.
+  This captures inputs for later replay, not a simulation of exchange fills.
