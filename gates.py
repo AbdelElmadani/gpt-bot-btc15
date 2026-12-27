@@ -1,10 +1,11 @@
 """Shared checks for the paper study."""
 from math import isfinite
 
+from calm import EXTRA, controls
 from zone import VARIANTS, window
 
 STAKE = 100
-PLANS = ("score_only", "orange", "orange_calm", *VARIANTS[1:])
+PLANS = ("score_only", "orange", "orange_calm", *VARIANTS[1:], *EXTRA)
 
 
 def orange(rows, target, opened, at):
@@ -49,4 +50,5 @@ def decisions(event):
     for name in VARIANTS[1:]:
         hit = event.get("zone", {}).get("flags", {}).get(name)
         result[name] = "UNKNOWN_ORANGE" if hit is None else "ORANGE" if hit else last
+    result.update(controls(result["route_pair"], calm))
     return result

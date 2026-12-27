@@ -11,6 +11,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from calm import EXTRA, compare, snapshot
 from zone import VARIANTS, inspect_zone
 from score import PROFILES, evaluate
 from gates import PLANS, STAKE, decisions, orange, s5
@@ -28,7 +29,7 @@ def adapter(path):
 
 
 def version(reader):
-    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py")]
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py")]
     return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
 
 
@@ -65,7 +66,7 @@ def review(feed, path, market, due, events, clock):
     rows = feed.prices(at, 422)
     zone = inspect_zone(rows, market["target"], market["opened"], at, left)
     nearest = zone["full"]["nearest"] if zone["full"] else None
-    calm = feed.calm(market, at)
+    reading = snapshot(feed, market, at)
     signals = feed.signals(min(events[n]["start"] for n in due), at)
     for name in due:
         event = events[name]
@@ -74,7 +75,7 @@ def review(feed, path, market, due, events, clock):
         final = evaluate(name, rows[-1][1], market["target"], left)
         ask, depth = feed.best(book, side)
         event.update(at=at, final=final, zone=zone, nearest=nearest, ask=ask, depth=depth,
-                     price_age=at-rows[-1][0], calm=[event["initial_calm"], calm])
+                     price_age=at-rows[-1][0], calm=[event["initial_calm"], reading["status"]], final_v4=reading)
         if not final:
             end(event, "LATE")
         elif not 0 <= event["price_age"] <= 1.5 or quote["received"] < start:
@@ -140,11 +141,11 @@ def tick(db, feed, path, market, started, run, clock=time.time):
         ready = [n for n, c in candidates.items() if c and c["eligible"]]
         if not ready:
             return
-        calm = feed.calm(market, at)
+        reading = snapshot(feed, market, at)
         for name in ready:
             c = candidates[name]
             ask = q["yes_ask" if c["side"] == "UP" else "no_ask"]
-            events[name].update(start=at, first=c, initial_calm=calm, initial_ask=ask)
+            events[name].update(start=at, first=c, initial_calm=reading["status"], initial_v4=reading, initial_ask=ask)
             if c["seconds"] <= 15 or not .5 <= ask < 1:
                 end(events[name], "INITIAL_GUARD")
     except Exception as exc:
@@ -244,6 +245,8 @@ def report(db, detail=False):
         print("PAPER", run, "markets", len(rows))
         available = {plan for _, events, _ in rows for e in events.values()
                      for plan in e.get("plans", {})}
+        if set(EXTRA) <= available:
+            compare(rows, PROFILES, pnl)
         if set(VARIANTS) <= available:
             zone_report(rows)
         for plan in PLANS:
@@ -265,7 +268,9 @@ def report(db, detail=False):
                         final = e.get("final") or {}
                         print(key, name, plan, e["plans"][plan], final.get("route"),
                               final.get("seconds"), final.get("score"), final.get("need"),
-                              e.get("nearest"), e.get("ask"), result)
+                              e.get("nearest"), e.get("ask"), result, e.get("calm"))
+                        if plan == "route_pair" and e["plans"][plan] == "PAPER_BUY":
+                            print("V4", e.get("initial_v4"), e.get("final_v4"))
                 paired.append([pnl(events[n], result) if events[n]["plans"][plan]=="PAPER_BUY"
                                else 0 for n in PROFILES])
             print(plan, "paired", len(paired), "excluded", dict(excluded))
@@ -307,7 +312,7 @@ if __name__ == "__main__":
             if s5(feed.signals(at-5, at), at-5, at, "UP") == "UNKNOWN_S5":
                 raise SystemExit("S5 incomplete")
             book = feed.get(m["ticker"], book=True)
-            print("PAPER", run, m["ticker"], feed.calm(m, at),
+            print("PAPER", run, m["ticker"], snapshot(feed, m, at),
                   [feed.best(book, side) for side in ("UP", "DOWN")])
         else:
             run_bot(feed, path, run)

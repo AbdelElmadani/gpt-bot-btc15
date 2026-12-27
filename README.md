@@ -124,3 +124,43 @@ The forward report compares the four zones on common markets within each
 score profile. Extra wins/losses measure only new paper buys vs orange.
 Delta is gross USD. Old study versions remain separate. Run the installer
 again after updating code to start a new version. No migration is required.
+
+## Study 03 · Incremental Market Calm V4 value
+
+Start with a simulated route_pair buy after its time score, Orange, liquidity
+and S5 checks. Compare three decisions at the same price and time per profile.
+
+| Plan | Calm requirement |
+| --- | --- |
+| route_pair | Control without Calm |
+| route_calm_final | GREEN at final check |
+| route_calm_both | GREEN at first and final checks |
+
+This study changes the timing of the checks only. It keeps the existing V4
+publisher and the original orange_calm plan unchanged. A RED at the first
+check followed by GREEN distinguishes final-only from both. Unknown readings
+never count as evidence of a prevented loss. Use the dedicated Calm section
+of the report, which excludes incomplete pairs, pending settlements and
+feed gaps across all three modes for each profile. The generic plan summaries
+use different denominators. Do not sum outcomes across profiles.
+
+    python3 -B study.py report --detail
+
+The local reader's decisions table supplies the latest V4 row as of each
+check, subject to market, target and freshness checks. Selected diagnostic
+fields include age, flags, reversal count, efficiency and recovery when
+available. An alternative reader with only calm() supplies status only.
+
+For a separate read-only audit of existing Clean V1 paper controls:
+
+    nice -n 15 python3 -B calm_replay.py ~/btc15-clean-state/study.sqlite3 \
+      --history ~/btc15-market-calm-shadow/market-calm.sqlite3
+
+The audit requires an actual no_orange paper buy and reuses the two recorded
+colors. It never derives a color from the outcome or a later snapshot.
+If necessary the optional raw price history fills only the missing prefix
+before the saved price tape. These cases are reported separately because
+historical timestamps do not establish availability at decision time.
+Incomplete reference windows are excluded. Keep results separate by original
+experiment and version. This audit cannot recover missing offers or trades
+rejected before a control review. Only forward runs test new score clocks.
