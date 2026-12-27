@@ -1,0 +1,281 @@
+"""Independent paper clocks, one five-second review per profile and market."""
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import sqlite3
+import time
+from collections import Counter
+from pathlib import Path
+
+from score import PROFILES, evaluate
+from gates import PLANS, STAKE, decisions, orange, s5
+
+ROOT = Path.home()/".gpt-btc15-paper"
+DB = ROOT/"runs.sqlite3"
+
+
+def adapter(path):
+    # Explicit local price/quote reader supplied by the operator.
+    spec = importlib.util.spec_from_file_location("market_reader", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def version(reader):
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py")]
+    return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS markets(
+        ticker TEXT PRIMARY KEY, version TEXT, closes REAL, events TEXT,
+        result TEXT, retry REAL DEFAULT 0)""")
+
+
+def save(db, ticker, events):
+    with db:
+        db.execute("UPDATE markets SET events=? WHERE ticker=?",
+                   (json.dumps(events, allow_nan=False), ticker))
+
+
+def end(event, reason=None):
+    if reason:
+        event["stop"] = reason
+    event["plans"] = decisions(event)
+
+
+def interrupt(events):
+    for event in events.values():
+        if "plans" not in event:
+            end(event, "INTERRUPTED")
+
+
+def review(feed, path, market, due, events, clock):
+    book = feed.get(market["ticker"], book=True)
+    received = clock()
+    quote = feed.quote(path, market)
+    at = clock()
+    left = market["close"]-at
+    rows = feed.prices(at, 422)
+    nearest = orange(rows, market["target"], market["opened"], at)
+    calm = feed.calm(market, at)
+    signals = feed.signals(min(events[n]["start"] for n in due), at)
+    for name in due:
+        event = events[name]
+        start = event["start"]
+        side = event["first"]["side"]
+        final = evaluate(name, rows[-1][1], market["target"], left)
+        ask, depth = feed.best(book, side)
+        event.update(at=at, final=final, nearest=nearest, ask=ask, depth=depth,
+                     price_age=at-rows[-1][0], calm=[event["initial_calm"], calm])
+        if not final:
+            end(event, "LATE")
+        elif not 0 <= event["price_age"] <= 1.5 or quote["received"] < start:
+            end(event, "UNKNOWN_DATA")
+        elif not final["eligible"] or final["side"] != side:
+            end(event, "RECHECK")
+        elif not (ask and .5 <= ask < 1 and math.isfinite(depth) and ask*depth >= STAKE):
+            end(event, "DEPTH")
+        else:
+            event["s5"] = s5([s for s in signals if start <= s[0] <= at], start, at, side)
+            end(event)
+    done = clock()
+    for name in due:
+        event = events[name]
+        if done-received > .35 or done-event["start"] > 6.25 or market["close"]-done <= 10:
+            end(event, "LATE")
+
+
+def tick(db, feed, path, market, started, run, clock=time.time):
+    key = market["ticker"]
+    row = db.execute("SELECT events,version FROM markets WHERE ticker=?", (key,)).fetchone()
+    if not row:
+        events = {name: {} for name in PROFILES}
+        if started > market["opened"]:
+            for event in events.values():
+                end(event, "STARTUP")
+        with db:
+            db.execute("INSERT INTO markets(ticker,version,closes,events) VALUES(?,?,?,?)",
+                       (key, run, market["close"], json.dumps(events)))
+    else:
+        events = json.loads(row[0])
+        if row[1] != run:
+            return
+    active = [n for n in events if "plans" not in events[n]]
+    now = clock()
+    if not active or market["close"]-now > 450:
+        return
+    due = [n for n in active if "start" in events[n] and now-events[n]["start"] >= 5]
+    if due:
+        try:
+            review(feed, path, market, due, events, clock)
+        except Exception as exc:
+            for n in due:
+                end(events[n], "UNKNOWN_"+type(exc).__name__)
+        save(db, key, events)
+    waiting = [n for n in active if "start" not in events[n] and "plans" not in events[n]]
+    if not waiting:
+        return
+    now = clock()
+    if market["close"]-now <= 15:
+        for n in waiting:
+            end(events[n], "UNKNOWN_GAPS" if events[n].get("misses") else "NO_SIGNAL")
+        save(db, key, events)
+        return
+    try:
+        q = feed.quote(path, market)
+        at = clock()
+        ts, price = feed.prices(at, 4)[-1]
+        if not 0 <= at-ts <= 1.5:
+            raise ValueError("stale price")
+        candidates = {n: evaluate(n, price, market["target"], market["close"]-at)
+                      for n in waiting}
+        ready = [n for n, c in candidates.items() if c and c["eligible"]]
+        if not ready:
+            return
+        calm = feed.calm(market, at)
+        for name in ready:
+            c = candidates[name]
+            ask = q["yes_ask" if c["side"] == "UP" else "no_ask"]
+            events[name].update(start=at, first=c, initial_calm=calm, initial_ask=ask)
+            if c["seconds"] <= 15 or not .5 <= ask < 1:
+                end(events[name], "INITIAL_GUARD")
+    except Exception as exc:
+        for name in waiting:
+            event = events[name]
+            event["misses"] = event.get("misses", 0)+1
+            event["issue"] = type(exc).__name__
+            if event["misses"] >= 4:
+                end(event, "UNKNOWN_FEED")
+    save(db, key, events)
+
+
+def settle(db, feed, now):
+    row = db.execute("""SELECT ticker,events FROM markets
+        WHERE result IS NULL AND closes<=? AND retry<=? ORDER BY retry,closes LIMIT 1""",
+                     (now-3, now)).fetchone()
+    if not row:
+        return
+    key, payload = row
+    events = json.loads(payload)
+    interrupt(events)
+    save(db, key, events)
+    with db:
+        db.execute("UPDATE markets SET retry=? WHERE ticker=?", (now+90, key))
+    outcome = feed.result(key) if "PAPER_BUY" in payload else "unused"
+    if outcome in ("yes", "no", "unused"):
+        with db:
+            db.execute("UPDATE markets SET result=? WHERE ticker=?", (outcome, key))
+        print(key, outcome, flush=True)
+
+
+def run_bot(feed, path, run):
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    with (ROOT/"paper.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        db = sqlite3.connect(DB)
+        init(db)
+        started = time.time()
+        for key, payload in db.execute("SELECT ticker,events FROM markets WHERE result IS NULL").fetchall():
+            events = json.loads(payload)
+            interrupt(events)
+            save(db, key, events)
+        print("PAPER ONLY", run, flush=True)
+        next_check = log_at = 0
+        while True:
+            now = time.time()
+            try:
+                market = feed.market(now)
+                if market:
+                    tick(db, feed, path, market, started, run)
+                if now >= next_check:
+                    next_check = now+10
+                    if not market or market["close"]-now > 455:
+                        settle(db, feed, now)
+                if now >= log_at:
+                    print("heartbeat", market["ticker"] if market else "NO_MARKET", flush=True)
+                    log_at = now+60
+            except (ValueError, OSError, KeyError, sqlite3.OperationalError) as exc:
+                print("feed issue", type(exc).__name__, flush=True)
+                time.sleep(2)
+            time.sleep(.25)
+
+
+def pnl(event, result):
+    won = (event["first"]["side"] == "UP") == (result == "yes")
+    return round(STAKE/event["ask"]-STAKE, 2) if won else -STAKE
+
+
+def report(db, detail=False):
+    for (run,) in db.execute("SELECT DISTINCT version FROM markets"):
+        rows = [(k, json.loads(p), r) for k, p, r in db.execute(
+            "SELECT ticker,events,result FROM markets WHERE version=? ORDER BY closes", (run,))]
+        print("PAPER", run, "markets", len(rows))
+        for plan in PLANS:
+            paired = []
+            excluded = Counter()
+            for key, events, result in rows:
+                reasons = [e.get("plans", {}).get(plan, "OPEN") for e in events.values()]
+                issue = next((r for r in reasons if r.startswith("UNKNOWN") or
+                              r in ("OPEN", "STARTUP", "INTERRUPTED", "LATE")), None)
+                if not issue and any(e.get("misses") for e in events.values()):
+                    issue = "GAPS"
+                if issue or (not result and "PAPER_BUY" in reasons):
+                    excluded[issue or "PENDING"] += 1
+                    continue
+                if detail:
+                    for name, e in events.items():
+                        final = e.get("final") or {}
+                        print(key, name, plan, e["plans"][plan], final.get("route"),
+                              final.get("seconds"), final.get("score"), final.get("need"),
+                              e.get("nearest"), e.get("ask"), result)
+                paired.append([pnl(events[n], result) if events[n]["plans"][plan]=="PAPER_BUY"
+                               else 0 for n in PROFILES])
+            print(plan, "paired", len(paired), "excluded", dict(excluded))
+            print("profile wins losses gross_USD delta_v1 added_W added_L removed_W removed_L")
+            for i, name in enumerate(PROFILES):
+                values = [p[i] for p in paired]
+                print(name, sum(v>0 for v in values), sum(v<0 for v in values),
+                      round(sum(values), 2), round(sum(p[i]-p[0] for p in paired), 2),
+                      *[sum(p[a]*sign>0 and p[b]==0 for p in paired)
+                        for a,b in ((i,0),(0,i)) for sign in (1,-1)])
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=["doctor", "run", "report"])
+    parser.add_argument("--detail", action="store_true")
+    parser.add_argument("--reader", type=Path)
+    args = parser.parse_args()
+    if args.command == "report":
+        if not DB.exists():
+            raise SystemExit("No paper database yet")
+        report(sqlite3.connect(DB.as_uri()+"?mode=ro", uri=True), args.detail)
+    else:
+        if not args.reader:
+            parser.error("--reader path to trusted local sources.py required")
+        feed = adapter(args.reader)
+        path = feed.cache_path()
+        run = version(args.reader)
+        if args.command == "doctor":
+            m = feed.market(time.time())
+            if not m:
+                raise SystemExit("No unique current market")
+            feed.quote(path, m)
+            at = time.time()
+            prices = feed.prices(at, 422)
+            if orange(prices, m["target"], m["opened"], at) is None:
+                raise SystemExit("Price window incomplete or too early in market")
+            if s5(feed.signals(at-5, at), at-5, at, "UP") == "UNKNOWN_S5":
+                raise SystemExit("S5 incomplete")
+            book = feed.get(m["ticker"], book=True)
+            print("PAPER", run, m["ticker"], feed.calm(m, at),
+                  [feed.best(book, side) for side in ("UP", "DOWN")])
+        else:
+            run_bot(feed, path, run)

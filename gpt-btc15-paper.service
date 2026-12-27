@@ -1,0 +1,17 @@
+[Unit]
+Description=BTC15 time score paper study
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gpt-bot-btc15
+Environment=CLEAN_QUOTE_CACHE=%t/btc15-kalshi-quotes/quote.json
+ExecStart=/usr/bin/python3 -B -u study.py run --reader %h/btc15-clean-v1/sources.py
+Restart=on-failure
+RestartSec=20
+NoNewPrivileges=yes
+UMask=0077
+Nice=15
+
+[Install]
+WantedBy=default.target
