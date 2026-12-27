@@ -302,3 +302,12 @@ The reference report lists gapped decisions separately because an earlier
 eligible instant may have gone unobserved. Strict paired comparisons still
 exclude them. Older rows have no stage information. The code fingerprint
 separates forward runs. Restarting skips the currently open paper market.
+
+The initial paper scan accepts a BRTI age from 0 to 3 seconds inclusive,
+matching the local Clean reader. Each candidate records initial_price_age.
+The five-second review still requires a new price aged at most 1.5 seconds.
+Orange coverage, quote freshness, S5 and the recorder are unchanged.
+Failed polls are counted individually and grouped into consecutive runs.
+A run can include several causes and cannot establish an upstream outage.
+The standalone timing and feed diagnostics still measure the strict 1.5s
+threshold, so their counts can exceed initial scan failures.

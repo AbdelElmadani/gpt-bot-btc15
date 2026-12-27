@@ -52,7 +52,9 @@ def notice(event, ticker, close, result, now):
     else:
         return
     lines = [label,ticker]
-    if event.get("misses"):
+    if event.get("failed_poll_runs"):
+        lines.append(f'Failed polls {event["misses"]} in {event["failed_poll_runs"]} runs | Last {event.get("issue","unknown")}')
+    elif event.get("misses"):
         lines.append(f'Feed misses {event["misses"]} | Last {event.get("issue","unknown")}')
         if action == "PAPER_BUY":
             lines.append("GAPS | Separate from clean sample")

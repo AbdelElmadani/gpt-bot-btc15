@@ -16,6 +16,9 @@ from zone import VARIANTS, inspect_zone
 from score import PROFILES, evaluate
 from gates import PLANS, STAKE, decisions, orange, s5, inspect_s5
 
+SCAN_MAX_AGE = 3.0
+REVIEW_MAX_AGE = 1.5
+
 ROOT = Path.home()/".gpt-btc15-paper"
 DB = ROOT/"runs.sqlite3"
 
@@ -86,7 +89,7 @@ def review(feed, path, market, due, events, clock):
                      price_age=at-rows[-1][0], calm=[event["initial_calm"], reading["status"]], final_v4=reading)
         if not final:
             end(event, "LATE")
-        elif not 0 <= event["price_age"] <= 1.5 or quote["received"] < start:
+        elif not 0 <= event["price_age"] <= REVIEW_MAX_AGE or quote["received"] < start:
             end(event, "UNKNOWN_DATA")
         elif not final["eligible"] or final["side"] != side:
             end(event, "RECHECK")
@@ -160,7 +163,7 @@ def tick(db, feed, path, market, started, run, clock=time.time):
         stage = "BRTI"
         ts, price = feed.prices(at, 4)[-1]
         stage = "BRTI_AGE"
-        if not 0 <= at-ts <= 1.5:
+        if not 0 <= at-ts <= SCAN_MAX_AGE:
             raise ValueError("stale price")
         stage = "SCORE"
         candidates = {n: evaluate(n, price, market["target"], market["close"]-at)
@@ -170,6 +173,8 @@ def tick(db, feed, path, market, started, run, clock=time.time):
         print("feed miss",key,now,issue,flush=True)
         for name in waiting:
             event = events[name]
+            if not event.get("consecutive"):
+                event["failed_poll_runs"] = event.get("failed_poll_runs", 0)+1
             event["misses"] = event.get("misses", 0)+1
             event["consecutive"] = event.get("consecutive", 0)+1
             event.update(issue=issue, last_miss=now)
@@ -190,7 +195,7 @@ def tick(db, feed, path, market, started, run, clock=time.time):
         for name in ready:
             c = candidates[name]
             ask = asks[c["side"]]
-            events[name].update(start=at, first=c, initial_calm=reading["status"], initial_v4=reading, initial_ask=ask)
+            events[name].update(start=at, initial_price_age=at-ts, first=c, initial_calm=reading["status"], initial_v4=reading, initial_ask=ask)
             if c["seconds"] <= 15 or not .5 <= ask < 1:
                 end(events[name], "INITIAL_GUARD")
     if ready or changed:
