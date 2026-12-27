@@ -108,7 +108,9 @@ def review(feed, path, market, due, events, clock):
     done = clock()
     for name in due:
         event = events[name]
-        if done-received > .35 or done-event["start"] > 6.25 or market["close"]-done <= 10:
+        if (not event["start"]+5 <= requested <= received <= at <= done
+                or done-received > .35 or done-event["start"] > 6.25
+                or market["close"]-done <= 10):
             end(event, "LATE")
 
 
@@ -222,7 +224,7 @@ def settle(db, feed, now):
     pending = any("PAPER_BUY" in e["plans"].values() or needs_result(e) or paired_s5(e)
                   for e in events.values())
     outcome = feed.result(key) if pending else "unused"
-    if outcome in ("yes", "no", "unused"):
+    if outcome in ("yes", "no") or not pending:
         with db:
             db.execute("UPDATE markets SET result=? WHERE ticker=?", (outcome, key))
         print(key, outcome, flush=True)
@@ -294,6 +296,23 @@ def report(db, detail=False):
         rows = [(k, json.loads(p), r) for k, p, r in db.execute(
             "SELECT ticker,events,result FROM markets WHERE version=? ORDER BY closes", (run,))]
         print("PAPER", run, "markets", len(rows))
+        # Independent of missing comparisons in other score profiles.
+        counts = Counter()
+        total = 0
+        for _, events, outcome in rows:
+            e = events.get("v1", {})
+            decision = e.get("plans", {}).get("route_calm_both", "OPEN_OR_UNAVAILABLE")
+            if e.get("misses"):
+                counts["GAPS"] += 1
+            elif decision != "PAPER_BUY":
+                counts[decision] += 1
+            elif outcome in ("yes","no"):
+                won = (e["first"]["side"] == "UP") == (outcome == "yes")
+                counts["WIN" if won else "LOSS"] += 1
+                total += pnl(e, outcome)
+            else:
+                counts["PENDING"] += 1
+        print("Five checks | v1 route_calm_both", dict(counts), "gross_USD", round(total,2))
         available = {plan for _, events, _ in rows for e in events.values()
                      for plan in e.get("plans", {})}
         if any("book_study" in e for _, events, _ in rows for e in events.values()):
@@ -315,7 +334,7 @@ def report(db, detail=False):
                               r in ("OPEN", "STARTUP", "INTERRUPTED", "LATE")), None)
                 if not issue and any(e.get("misses") for e in events.values()):
                     issue = "GAPS"
-                if issue or (not result and "PAPER_BUY" in reasons):
+                if issue or (result not in ("yes","no") and "PAPER_BUY" in reasons):
                     excluded[issue or "PENDING"] += 1
                     continue
                 if detail:
@@ -338,6 +357,33 @@ def report(db, detail=False):
                         for a,b in ((i,0),(0,i)) for sign in (1,-1)])
 
 
+def doctor(feed, path, run):
+    m = feed.market(time.time())
+    if not m:
+        raise SystemExit("No unique current market")
+    feed.quote(path, m)
+    at = time.time()
+    prices = feed.prices(at, 422)
+    if orange(prices, m["target"], m["opened"], at) is None:
+        raise SystemExit("Price window incomplete or too early in market")
+    reading = snapshot(feed, m, at)
+    if reading["status"] not in ("GREEN", "RED"):
+        raise SystemExit("Market Calm V4 unavailable: "+reading.get("reason","unknown"))
+    signals = feed.signals(at-5, at)
+    if s5(signals, at-5, at, "UP") == "UNKNOWN_S5":
+        raise SystemExit("S5 incomplete")
+    if not callable(getattr(feed, "result", None)):
+        raise SystemExit("Missing settlement reader")
+    book = feed.get(m["ticker"], book=True)
+    sides = {side:measure(book, side)["reason"] for side in ("UP","DOWN")}
+    if all(value == "EMPTY" for value in sides.values()):
+        raise SystemExit("No book levels on either side")
+    if time.time() >= m["close"]:
+        raise SystemExit("Market changed during check")
+    print("PAPER", run, m["ticker"], "V4", reading["status"], "S5 samples",
+          len(signals), "book", sides, "reader check OK")
+
+
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser()
@@ -356,18 +402,6 @@ if __name__ == "__main__":
         path = feed.cache_path()
         run = version(args.reader)
         if args.command == "doctor":
-            m = feed.market(time.time())
-            if not m:
-                raise SystemExit("No unique current market")
-            feed.quote(path, m)
-            at = time.time()
-            prices = feed.prices(at, 422)
-            if orange(prices, m["target"], m["opened"], at) is None:
-                raise SystemExit("Price window incomplete or too early in market")
-            if s5(feed.signals(at-5, at), at-5, at, "UP") == "UNKNOWN_S5":
-                raise SystemExit("S5 incomplete")
-            book = feed.get(m["ticker"], book=True)
-            print("PAPER", run, m["ticker"], snapshot(feed, m, at),
-                  [measure(book, side)["reason"] for side in ("UP", "DOWN")])
+            doctor(feed, path, run)
         else:
             run_bot(feed, path, run)

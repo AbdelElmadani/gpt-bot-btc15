@@ -1,11 +1,17 @@
-# GPT BTC15 · Paper study 01
+# GPT BTC15 · Five-check paper simulator
 
 Measure the effect of the time score on BTC 15-minute paper entries. Python 3.9+
 standard library, Linux. No account keys, order submission, Telegram or live mode.
 The optional forward runner uses a trusted local market reader and public book
 and settlement requests. Historical replay and tests work standalone.
 
-## Question
+The first report line after each run header summarizes v1 with route_calm_both.
+It uses the route-specific Orange rule, both GREEN readings, full top depth
+and the S5 veto. Other profiles remain independent research comparisons.
+The summary excludes gapped observations and counts pending buys separately.
+It does not select a winner among profiles.
+
+## Study 01 · Time score
 
 Does smoothing abrupt changes in required distance keep more profitable trades
 without admitting more losses? No variant has been promoted. Each profile has
@@ -60,10 +66,17 @@ five seconds. It does not reconstruct the original decision or fills.
 Use an existing host with a trusted Clean V1 sources.py, active BRTI and signal
 feeds, Market Calm and the shared local quote cache. The reader is executed
 as Python code. Its required functions are cache_path, market, quote, prices,
-calm, signals, get, best and result. No private files belong in this repo.
+calm, signals, get and result. No private files belong in this repo.
 
     cd ~/gpt-bot-btc15
-    python3 -B study.py doctor --reader ~/btc15-clean-v1/sources.py
+    bash install.sh --check-only
+
+The check uses the service interpreter and reads the current local feeds and
+public book. It does not install, enable, restart or write a study database.
+Unknown V4 fails the check. RED is a valid reading and blocks the combined
+plan. The V4 detail column is optional. A valid check cannot verify future
+settlements or the timing of a live review. To install separately run
+
     bash install.sh
     journalctl --user -u gpt-btc15-paper.service -n 10 --no-pager
     python3 -B study.py report

@@ -16,9 +16,15 @@ def snapshot(feed, market, at):
         if not hasattr(feed, "CALM") or not hasattr(feed, "read"):
             status = feed.calm(market, at)
             return {"status": status} if status in ("RED", "GREEN") else unknown
-        rows = feed.read(feed.CALM, """SELECT published,ticker,target,status,detail
-            FROM decisions WHERE version=? AND published<=? ORDER BY published DESC LIMIT 1""",
-                         (VERSION, at))
+        sql = ("SELECT published,ticker,target,status,detail FROM decisions "
+               "WHERE version=? AND published<=? ORDER BY published DESC LIMIT 1")
+        try:
+            rows = feed.read(feed.CALM, sql, (VERSION, at))
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "no such column: detail":
+                raise
+            # Some readers only store the core V4 fields. Keep the same cutoff.
+            rows = feed.read(feed.CALM, sql.replace(",detail ", ",NULL "), (VERSION, at))
         if not rows:
             return dict(unknown, reason="missing")
         ts, ticker, target, status, detail = rows[0]
