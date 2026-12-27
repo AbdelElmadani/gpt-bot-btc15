@@ -239,3 +239,21 @@ route_pair, two green Calm checks, full top capacity, timing and data quality.
 Only settled pairs contribute. Positive delta means the veto helped.
 Saved losses and missed wins refer to simulated settlement without fees.
 The warning-free arm is diagnostic only. It never changes plan decisions.
+
+## Optional Telegram alerts
+
+Run `bash install-alerts.sh` after starting the paper collector. Only the
+separate user service gpt-btc15-alerts.service is restarted. The notifier
+reads the paper bot's TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID from
+~/btc15-smart-bot/.env. Keep that file private. The old bot can stay off.
+Check locally without sending via `python3 -B alerts.py check`.
+
+Alerts cover v1 route_calm_both only. Expect a one-time startup notice,
+new paper buys, settled gross results and no-trade reasons after close.
+Gapped samples are excluded as in the reference report. Previously closed
+markets and expired entry notices are skipped. The collector database is
+opened read-only. The separate telegram.sqlite3 records attempts by market
+and stage. HTTP 429 retries after backoff. Ambiguous failures and crashes
+during delivery may lose an alert because automatic repeats are suppressed.
+Inspect with `journalctl --user -u gpt-btc15-alerts.service -n 20`.
+Stop alerts alone with `systemctl --user disable --now gpt-btc15-alerts.service`.

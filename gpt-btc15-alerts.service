@@ -1,0 +1,15 @@
+[Unit]
+Description=GPT BTC15 paper Telegram alerts
+After=network-online.target gpt-btc15-paper.service
+
+[Service]
+WorkingDirectory=%h/gpt-bot-btc15
+ExecStart=/usr/bin/python3 -B -u alerts.py run
+Restart=on-failure
+RestartSec=30
+UMask=0077
+Nice=15
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
