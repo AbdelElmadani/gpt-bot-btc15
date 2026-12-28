@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import v5
 from depth import measure, depth_report, needs_result
 from calm import EXTRA, compare, snapshot
 from zone import VARIANTS, inspect_zone
@@ -32,7 +33,7 @@ def adapter(path):
 
 
 def version(reader):
-    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py", "depth.py")]
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py", "depth.py", "v5.py")]
     return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
 
 
@@ -115,6 +116,13 @@ def review(feed, path, market, due, events, clock):
                 or done-received > .35 or done-event["start"] > 6.25
                 or market["close"]-done <= 10):
             end(event, "LATE")
+    if "v1" in due:
+        e = events["v1"]
+        try:
+            shadow = v5.decision(e, market, rows, signals)
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            shadow = "UNKNOWN_V5_" + type(exc).__name__
+        e["plans"][v5.PLAN] = shadow
 
 
 def tick(db, feed, path, market, started, run, clock=time.time):
@@ -320,6 +328,7 @@ def report(db, detail=False):
         rows = [(k, json.loads(p), r) for k, p, r in db.execute(
             "SELECT ticker,events,result FROM markets WHERE version=? ORDER BY closes", (run,))]
         print("PAPER", run, "markets", len(rows))
+        v5.report(rows, pnl)
         # Independent of missing comparisons in other score profiles.
         counts = Counter()
         total = 0
