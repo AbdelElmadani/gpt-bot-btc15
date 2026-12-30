@@ -43,10 +43,50 @@ class Alerts(unittest.TestCase):
         self.assertIn("LOSS | PAPER -100.00",msg["test/final"])
 
     def test_skip(self):
-        self.e["plans"]["route_calm_both"] = "CALM"
+        self.e["plans"][alerts.PLAN] = "RECHECK"
         self.db.execute("UPDATE markets SET events=?",(json.dumps({"v1":self.e}),))
         self.assertEqual(list(self.messages(799)),["start"])
-        self.assertIn("NO TRADE | PAPER\nReason CALM",self.messages(901)["test/final"])
+        self.assertIn("NO TRADE | PAPER\nReason RECHECK",self.messages(901)["test/final"])
+
+    def test_stale_orange(self):
+        self.e["plans"].update(route_calm_both="UNKNOWN_DATA", v6_forward="ORANGE")
+        self.e.update(calm=["GREEN", "RED"], price_age=1.89015579,
+                      v6_fallback=dict(original_age=1.89015579, age=.29015588,
+                          final=dict(side="UP", route="NORMAL", seconds=139.9098,
+                                     score=6.34746, distance=75.08),
+                          zone=dict(nearest=.08), s5=dict(status="PASS")))
+        self.db.execute("UPDATE markets SET events=?",(json.dumps({"v1":self.e}),))
+        msg = self.messages(901)["test/final"]
+        for part in ("Reason ORANGE", "V6 | BRTI stale 1.890s → S5 fallback 0.290s",
+                     "Score 6.35 | Distance $+75.08", "Orange nearest $0.08",
+                     "Calm GREEN → RED | S5 PASS"):
+            self.assertIn(part, msg)
+        self.assertNotIn("UNKNOWN_DATA", msg)
+
+    def test_v6_buy_despite_reference_skip(self):
+        self.e["plans"]["route_calm_both"] = "CALM"
+        self.e["v5_zone"] = {"nearest": 31.2}
+        self.db.execute("UPDATE markets SET events=?",(json.dumps({"v1":self.e}),))
+        msg = self.messages(796)["test/buy"]
+        self.assertIn("V6 | BRTI primary", msg)
+        self.assertIn("Orange nearest $31.20", msg)
+        self.db.execute("UPDATE markets SET result='yes'")
+        self.assertIn("WIN | PAPER", self.messages(910)["test/final"])
+
+    def test_unusable_fallback(self):
+        self.e["plans"][alerts.PLAN] = "STALE_S5"
+        self.e["v6_fallback"] = dict(original_age=2.1, age=2.0)
+        _, msg = alerts.notice(self.e, "test", 900, "unused", 910)
+        self.assertIn("S5 fallback unavailable", msg)
+        self.assertNotIn("Score ", msg)
+        self.assertNotIn("Orange nearest", msg)
+
+    def test_missing_v6_and_shared_stops(self):
+        self.e["plans"].pop(alerts.PLAN)
+        self.assertIsNone(alerts.notice(self.e, "test", 900, None, 799))
+        self.assertIn("V6_UNAVAILABLE", alerts.notice(self.e, "test", 900, "yes", 901)[1])
+        stop = dict(plans={}, stop="NO_SIGNAL")
+        self.assertIn("Reason NO_SIGNAL", alerts.notice(stop, "test", 900, "unused", 901)[1])
 
     def test_previous_market(self):
         self.out.execute("UPDATE progress SET start=901")

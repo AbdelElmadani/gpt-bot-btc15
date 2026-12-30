@@ -1,4 +1,4 @@
-"""Telegram for the five-check paper reference. No access to live credentials."""
+"""Telegram for recorded V6 paper decisions. No access to live credentials."""
 import argparse
 import fcntl
 import json
@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from study import DB, ROOT, STAKE, pnl
+from v6 import PLAN
 
 TITLE = "🤖 GPT BTC15\n"
 PAPER_ENV = Path.home() / "btc15-smart-bot" / ".env"
@@ -33,8 +34,27 @@ def credentials(path=PAPER_ENV):
     return token, chat
 
 
+def source_line(event):
+    audit = event.get("v6_fallback")
+    if audit is not None:
+        age = audit.get("original_age")
+        line = "BRTI stale" + (f" {age:.3f}s" if age is not None else "")
+        if audit.get("final") and audit.get("age") is not None:
+            return line + f' → S5 fallback {audit["age"]:.3f}s'
+        return line + " | S5 fallback unavailable"
+    if event.get("price_age") is not None:
+        return f'BRTI primary | age {event["price_age"]:.3f}s'
+    if event.get("initial_price_age") is not None:
+        return f'BRTI initial only | age {event["initial_price_age"]:.3f}s'
+    return "No final price review"
+
+
 def notice(event, ticker, close, result, now):
-    action = event.get("plans", {}).get("route_calm_both")
+    plans = event.get("plans", {})
+    # Shared stops can precede review. Never substitute a V1 buy for missing V6.
+    action = plans.get(PLAN, event.get("stop"))
+    if not action and plans and now >= close:
+        action = "V6_UNAVAILABLE"
     if not action:
         return
     if action == "PAPER_BUY":
@@ -51,14 +71,15 @@ def notice(event, ticker, close, result, now):
         kind, label = "final", "⚪ NO TRADE | PAPER\nReason "+action
     else:
         return
-    lines = [label,ticker]
+    lines = [label, ticker, "V6 | " + source_line(event)]
     if event.get("failed_poll_runs"):
         lines.append(f'Failed polls {event["misses"]} in {event["failed_poll_runs"]} runs | Last {event.get("issue","unknown")}')
     elif event.get("misses"):
         lines.append(f'Feed misses {event["misses"]} | Last {event.get("issue","unknown")}')
         if action == "PAPER_BUY":
             lines.append("GAPS | Separate from clean sample")
-    c = event.get("final") or event.get("first")
+    audit = event.get("v6_fallback")
+    c = audit.get("final") if audit is not None else event.get("final") or event.get("first")
     if c:
         lines.extend([f'{c["side"]} | {c["route"]} | {c["seconds"]:.1f}s left',
                       f'Score {c["score"]:.2f} | Distance ${c["distance"]:+.2f}'])
@@ -66,11 +87,13 @@ def notice(event, ticker, close, result, now):
         lines.append(f'Ask {event["ask"]:.4f} | Top qty {event["depth"]:.2f}')
     if action == "PAPER_BUY":
         lines.append(f"Paper stake ${STAKE}")
-    zone = event.get("zone",{}).get("routed")
+    zone = audit.get("zone") if audit is not None else event.get("v5_zone")
     if zone:
         lines.append(f'Orange nearest ${zone["nearest"]:.2f}')
     if event.get("calm"):
-        lines.append("Calm "+" → ".join(event["calm"])+" | S5 "+event.get("s5","unchecked"))
+        detail = audit.get("s5") if audit is not None else event.get("v5_s5") or event.get("s5_detail")
+        status = (detail or {}).get("status", "unchecked")
+        lines.append("Info | Calm "+" → ".join(event["calm"])+" | S5 "+status)
     return kind, TITLE+"\n".join(lines)
 
 
@@ -82,7 +105,7 @@ def setup(out, now):
         if not out.execute("SELECT 1 FROM progress").fetchone():
             out.execute("INSERT INTO progress VALUES(?,0)", (now,))
             out.execute("INSERT INTO queue(id,body) VALUES('start',?)",
-                        (TITLE+"🟢 PAPER ONLY | Notifications enabled\nv1 · route_calm_both",))
+                        (TITLE+"🟢 PAPER ONLY | Notifications enabled\nV6 · "+PLAN,))
 
 
 def scan(db, out, now):
