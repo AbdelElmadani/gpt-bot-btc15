@@ -1,0 +1,17 @@
+[Unit]
+Description=BTC15 rotating 24-hour input recorder (paper data only)
+After=gpt-btc15-paper.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gpt-bot-btc15
+Environment=CLEAN_QUOTE_CACHE=%t/btc15-kalshi-quotes/quote.json
+ExecStart=/usr/bin/python3 -B -u %h/gpt-bot-btc15/daily.py run
+Nice=15
+UMask=0077
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
