@@ -54,8 +54,8 @@ def position(ask):
     raise ValueError("no affordable quantity")
 
 
-def report(rows, pnl):
-    if not any(PLAN in events.get("v1", {}).get("plans", {}) for _, events, _ in rows):
+def report(rows, pnl, plan=PLAN, label="V5 PAPER"):
+    if not any(plan in events.get("v1", {}).get("plans", {}) for _, events, _ in rows):
         return
     for gaps in (False, True):
         counts = Counter()
@@ -63,7 +63,7 @@ def report(rows, pnl):
         gross = 0
         for ticker, events, outcome in rows:
             e = events.get("v1", {})
-            action = e.get("plans", {}).get(PLAN, e.get("stop", "OPEN_OR_UNAVAILABLE"))
+            action = e.get("plans", {}).get(plan, e.get("stop", "OPEN_OR_UNAVAILABLE"))
             if action is None or bool(e.get("misses")) != gaps:
                 continue
             if action != "PAPER_BUY":
@@ -81,6 +81,6 @@ def report(rows, pnl):
             peak = max(peak, net)
             drawdown = max(drawdown, peak - net)
         if counts:
-            print("V5 PAPER", "GAPS" if gaps else "CLEAN", dict(counts),
+            print(label, "GAPS" if gaps else "CLEAN", dict(counts),
                   "reference_gross", round(gross, 2), "modeled_fees", fees,
                   "whole_contract_net", net, "max_settled_drawdown", drawdown)

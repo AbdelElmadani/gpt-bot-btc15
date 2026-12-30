@@ -11,6 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 import v5
+import v6
 from depth import measure, depth_report, needs_result
 from calm import EXTRA, compare, snapshot
 from zone import VARIANTS, inspect_zone
@@ -33,7 +34,7 @@ def adapter(path):
 
 
 def version(reader):
-    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py", "depth.py", "v5.py")]
+    files = [Path(__file__).with_name(n) for n in ("study.py", "gates.py", "score.py", "zone.py", "calm.py", "depth.py", "v5.py", "v6.py")]
     return hashlib.sha256(b"".join(p.read_bytes() for p in files+[reader])).hexdigest()[:12]
 
 
@@ -123,6 +124,7 @@ def review(feed, path, market, due, events, clock):
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
             shadow = "UNKNOWN_V5_" + type(exc).__name__
         e["plans"][v5.PLAN] = shadow
+        v6.record(feed, e, market, rows, signals, quote, clock, REVIEW_MAX_AGE)
 
 
 def tick(db, feed, path, market, started, run, clock=time.time):
@@ -329,6 +331,7 @@ def report(db, detail=False):
             "SELECT ticker,events,result FROM markets WHERE version=? ORDER BY closes", (run,))]
         print("PAPER", run, "markets", len(rows))
         v5.report(rows, pnl)
+        v6.report(rows, pnl)
         # Independent of missing comparisons in other score profiles.
         counts = Counter()
         total = 0
@@ -417,6 +420,7 @@ def doctor(feed, path, run):
     signals = feed.signals(at-5, at)
     if s5(signals, at-5, at, "UP") == "UNKNOWN_S5":
         raise SystemExit("S5 incomplete")
+    v6.preflight(feed, signals[-1])
     if not callable(getattr(feed, "result", None)):
         raise SystemExit("Missing settlement reader")
     book = feed.get(m["ticker"], book=True)
