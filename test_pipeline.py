@@ -20,6 +20,13 @@ class Pipeline(unittest.TestCase):
         self.f.price = 10100
         self.f.market = lambda now:self.m
         self.f.now = 790
+        # Use the same signal timestamp and fields that doctor() reads from Feed.
+        self.db.execute("""CREATE TABLE signals(published,signal,cb_move,lead,
+                         cb_age_ms,brti_age_ms,brti_price)""")
+        last = self.f.signals(self.f.now - 5, self.f.now)[-1]
+        self.db.execute("INSERT INTO signals VALUES(?,?,?,?,?,?,?)", (*last, self.f.price))
+        self.f.SIGNALS = self.db
+        self.f.read = lambda db, sql, args: db.execute(sql, args).fetchall()
 
     def step(self, now):
         self.f.now = now
@@ -84,6 +91,11 @@ class Pipeline(unittest.TestCase):
             self.check()
         self.step(790)
         self.assertEqual(self.step(795)["v1"]["plans"]["route_calm_both"],"UNKNOWN_S5")
+
+    def test_missing_s5_price_row_blocks_startup(self):
+        self.db.execute("DELETE FROM signals")
+        with self.assertRaisesRegex(SystemExit, "V6 S5 row missing or ambiguous"):
+            self.check()
 
     def test_empty_book(self):
         self.f.get = lambda *a,**kw:{"orderbook":{"yes":[],"no":[]}}
